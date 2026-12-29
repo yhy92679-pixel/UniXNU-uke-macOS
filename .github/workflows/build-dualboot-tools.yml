@@ -85,7 +85,7 @@ jobs:
           repository: TongHuaQWQ/UniXNU
           ref: macos
           path: UniXNU
-          submodules: false
+          submodules: recursive
 
       - name: Check out SM7675 SoC layer
         run: |
@@ -118,11 +118,13 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends \
             clang lld llvm make build-essential uuid-dev nasm acpica-tools \
             device-tree-compiler mtools python3-venv
+          for t in clang lld-link llvm-lib llvm-rc nasm iasl; do
+            command -v "$t"
+          done
 
-      - name: Fetch DarwinBoot & edk2 and build 16K SILICIUM_UEFI.fd
+      - name: Fetch edk2 and build 16K SILICIUM_UEFI.fd
         run: |
           set -euo pipefail
-          (cd UniXNU && git submodule update --init --depth 1 drivers/DarwinBoot)
           (cd UniXNU && ./unixnu fetch edk2 -D ../UniXNU-uke)
           (cd UniXNU && ./unixnu defconfig uke-macos_defconfig -D ../UniXNU-uke)
           (cd UniXNU && ./unixnu tree -D ../UniXNU-uke)
