@@ -94,6 +94,7 @@ jobs:
         working-directory: UniXNU
         run: |
           set -euo pipefail
+          ./unixnu fetch sm7675 -D ../UniXNU-uke
           if ! ./unixnu ipsw fetch OS -D ../UniXNU-uke 2>&1 | tee /tmp/os-member.txt; then
             ERR=$(tail -n 15 /tmp/os-member.txt | tr '\n' ' ' | cut -c1-450)
             echo "::error::ipsw fetch OS failed: $ERR"
