@@ -135,9 +135,12 @@ jobs:
           if ! (cd UniXNU && ./unixnu build firmware --skip-preflight --uefi ../uefi-uke -D ../UniXNU-uke); then
             for lf in UniXNU/out/uke/*/*/logs/basetools.log UniXNU/out/uke/*/*/logs/firmware.log; do
               if [ -f "$lf" ]; then
-                echo "=== $lf (tail) ==="
-                tail -n 40 "$lf"
-                ERR=$(tail -n 15 "$lf" | tr '\n' ' ' | cut -c1-400)
+                echo "=== $lf (errors) ==="
+                grep -inE 'error|fatal|not found|traceback|missing|no such file|failed' "$lf" | tail -n 25 || true
+                ERR=$(grep -inE 'error|fatal|not found|traceback|missing|no such file|failed' "$lf" | head -n 8 | tr '\n' ' ' | cut -c1-450)
+                if [ -z "$ERR" ]; then
+                  ERR=$(head -n 30 "$lf" | tr '\n' ' ' | cut -c1-450)
+                fi
                 echo "::error file=$lf::$ERR"
               fi
             done

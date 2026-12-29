@@ -24,21 +24,21 @@ on:
         required: false
         default: "BB2462E2-040E-4F82-9C69-CACB7A872551"
       runner:
-        description: "GitHub macOS runner (macos-15-intel avoids ARM queue congestion)"
+        description: "GitHub macOS runner (macos-26-intel avoids ARM queue congestion)"
         required: false
         type: choice
         options:
-          - macos-15-intel
+          - macos-26-intel
           - macos-26
           - macos-15
-        default: macos-15-intel
+        default: macos-26-intel
 
 permissions:
   contents: read
 
 jobs:
   data-seed:
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 60
 
     steps:
