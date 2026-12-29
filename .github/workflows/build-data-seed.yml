@@ -11,20 +11,29 @@ on:
   workflow_dispatch:
     inputs:
       data_gib:
-        description: "Logical APFS container size in GiB (recommended: 128GB->80, 256GB->192, 512GB->400; must leave >=20 GiB for macOS root + logs)"
+        description: "Logical APFS container size in GiB (80 GiB dual-boot -> 60; 128GB single -> 80; 256GB single -> 192; must leave >=20 GiB for macOS root + logs)"
         required: false
-        default: "192"
+        default: "60"
       volume_uuid:
         description: "CONFIG_XNU_OWNER_DATA_VOLUME_UUID"
         required: false
         default: "BB2462E2-040E-4F82-9C69-CACB7A872551"
+      runner:
+        description: "GitHub macOS runner (macos-15-intel avoids ARM queue congestion)"
+        required: false
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-26
+          - macos-15
+        default: macos-15-intel
 
 permissions:
   contents: read
 
 jobs:
   data-seed:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
 
     steps:

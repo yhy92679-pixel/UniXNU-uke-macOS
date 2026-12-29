@@ -107,11 +107,14 @@ board_id = 4
 "141-22145-021.dmg.aea.trustcache" = "613d7972025f35c9b22993032fb4643fc7d9df9253778d6cd0734af9a19dff99"  # Cryptex1,SystemTrustCache, 3503 B
 "141-22106-021.dmg.trustcache" = "ec5028bf90a6341a267f37356573a007fdbb9b5a2574eb9eae019715b589523c"  # Cryptex1,AppTrustCache, 2135 B
 
-# The raw image for the userdata partition: the OS and SystemOS disk images of the IPSW behind a manifest.
-# first_lba and last_lba are the GPT entry "userdata" of LUN 0, read from the tablet.
+# The raw image for the dedicated 80 GiB dual-boot `unixnu` partition (split from the tail of LUN 0
+# `userdata` via UniXNU scripts/dual_sys/partition.py --size-gib 80).
+# On a 256 GB uke unit whose live `userdata` spans 0x2d3000..0x3b147fa (225.02 GiB), the 1 MiB-aligned
+# 80.000 GiB `unixnu` tail spans 0x2714700..0x3b146ff (0x1400000 blocks = 85,899,345,920 B), leaving
+# ~145.02 GiB for Android HyperOS `userdata`. Verify against `partition.py` output before local imaging.
 [userdata]
-first_lba = 0x2d3000
-last_lba = 0x38417fa             # this unit: 58,988,539 x 4096 B = 225.0 GiB (12 GB reference: 0x3b147fa)
+first_lba = 0x2714700
+last_lba = 0x3b146ff             # 80.000 GiB dual-boot `unixnu` slice (20,971,520 x 4096 B)
 lba_bytes = 4096
 windows = [
   { name = "OS", component = "OS" },
@@ -207,7 +210,7 @@ tables_in_userdata = true
 tool = "scripts/build-boot-runtime.py"
 target = "macos27"
 build = "26C5035r"
-data_gib = 192
+data_gib = 60                        # 80 GiB dual-boot unixnu partition: ~16.4 GiB root + 60 GiB Data + 1 GiB log reserve
 skip_setup = false
 # gpu_addon = false
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]

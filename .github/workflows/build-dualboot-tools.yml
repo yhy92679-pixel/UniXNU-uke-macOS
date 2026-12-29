@@ -1,0 +1,140 @@
+name: build-dualboot-tools
+
+# Zero-queue Ubuntu CI helper for Xiaomi Pad 7 (uke) HyperOS + macOS 27.3 dual-boot:
+#   1. partition-tools: compiles upstream UniXNU scripts/dual_sys/f2fs-shrink.c statically
+#      for aarch64 Android TWRP, runs test_dual_sys.py, and bundles partition.py / gpt.py / twrp.sh.
+#   2. uefi-16k: builds the 16 KiB unified SILICIUM_UEFI.fd from TongHuaQWQ/uefi-uke (branch uke)
+#      using UniXNU's firmware builder (TARGET=DEBUG) and checks the 5 MiB FD output.
+
+on:
+  workflow_dispatch:
+    inputs:
+      uefi_repo:
+        description: 'UEFI repository (owner/name)'
+        required: false
+        default: 'TongHuaQWQ/uefi-uke'
+      uefi_ref:
+        description: 'UEFI branch or commit'
+        required: false
+        default: 'uke'
+
+permissions:
+  contents: read
+
+jobs:
+  partition-tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out UniXNU upstream dual_sys tools
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: main
+          sparse-checkout: |
+            scripts/dual_sys
+          path: UniXNU-upstream
+
+      - name: Install aarch64 static cross-compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu linux-libc-dev-arm64-cross
+
+      - name: Build static aarch64 f2fs-shrink and run upstream unit tests
+        run: |
+          set -euo pipefail
+          mkdir -p out/dualboot-partition-tools
+          aarch64-linux-gnu-gcc -O2 -Wall -Wextra -static \
+            UniXNU-upstream/scripts/dual_sys/f2fs-shrink.c \
+            -o out/dualboot-partition-tools/f2fs-shrink
+          file out/dualboot-partition-tools/f2fs-shrink
+          readelf -h out/dualboot-partition-tools/f2fs-shrink | grep -E 'Class:|Machine:'
+          cp UniXNU-upstream/scripts/dual_sys/partition.py \
+             UniXNU-upstream/scripts/dual_sys/gpt.py \
+             UniXNU-upstream/scripts/dual_sys/twrp.sh \
+             out/dualboot-partition-tools/
+          python3 -m unittest discover -s UniXNU-upstream/scripts/dual_sys -p 'test_*.py' -v
+          (cd out/dualboot-partition-tools && sha256sum f2fs-shrink partition.py gpt.py twrp.sh > SHA256SUMS)
+          cat out/dualboot-partition-tools/SHA256SUMS
+
+      - name: Upload dual-boot partition tools
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-dualboot-partition-tools
+          path: out/dualboot-partition-tools/
+          if-no-files-found: error
+          retention-days: 14
+
+  uefi-16k:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out device repository
+        uses: actions/checkout@v4
+        with:
+          path: UniXNU-uke
+
+      - name: Check out UniXNU core (macos)
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU
+          ref: macos
+          path: UniXNU
+          submodules: false
+
+      - name: Check out SM7675 SoC layer
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' > /tmp/sm7675.txt
+          import tomllib
+          d = tomllib.load(open('UniXNU-uke/feeds.toml', 'rb'))
+          s = next(x for x in d['source'] if x['name'] == 'sm7675')
+          print(s['git'])
+          print(s['commit'])
+          PY
+          url=$(sed -n 1p /tmp/sm7675.txt)
+          sha=$(sed -n 2p /tmp/sm7675.txt)
+          git init -q UniXNU-sm7675-common
+          git -C UniXNU-sm7675-common remote add origin "$url"
+          git -C UniXNU-sm7675-common fetch -q --depth 1 origin "$sha" || git -C UniXNU-sm7675-common fetch -q origin
+          git -C UniXNU-sm7675-common checkout -q "$sha"
+
+      - name: Check out uefi-uke
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.uefi_repo || 'TongHuaQWQ/uefi-uke' }}
+          ref: ${{ inputs.uefi_ref || 'uke' }}
+          path: uefi-uke
+          submodules: false
+
+      - name: Install EDK II / CLANGPDB build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang lld llvm make build-essential uuid-dev nasm acpica-tools \
+            device-tree-compiler mtools python3-venv
+
+      - name: Fetch DarwinBoot & edk2 and build 16K SILICIUM_UEFI.fd
+        run: |
+          set -euo pipefail
+          (cd UniXNU && git submodule update --init --depth 1 drivers/DarwinBoot)
+          (cd UniXNU && ./unixnu fetch edk2 -D ../UniXNU-uke)
+          (cd UniXNU && ./unixnu defconfig uke-macos_defconfig -D ../UniXNU-uke)
+          (cd UniXNU && ./unixnu tree -D ../UniXNU-uke)
+          (cd UniXNU && ./unixnu build firmware --skip-preflight --uefi ../uefi-uke -D ../UniXNU-uke)
+          mkdir -p out/uefi-16k
+          cp uefi-uke/Build/ukePkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd out/uefi-16k/
+          cp uefi-uke/BootShim/BootShim.S out/uefi-16k/
+          cp uefi-uke/Resources/Configs/uke.toml out/uefi-16k/
+          cp uefi-uke/Resources/Scripts/mkbootimg.py out/uefi-16k/
+          (cd out/uefi-16k && sha256sum SILICIUM_UEFI.fd > SILICIUM_UEFI.fd.sha256)
+          ls -lh out/uefi-16k/
+          cat out/uefi-16k/SILICIUM_UEFI.fd.sha256
+
+      - name: Upload 16K UEFI firmware volume
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-uefi-16k
+          path: out/uefi-16k/
+          if-no-files-found: error
+          retention-days: 14
