@@ -132,6 +132,14 @@ jobs:
       - name: Build 16K SILICIUM_UEFI.fd
         run: |
           set -euo pipefail
+          # Use open-source UkeButtonsDxe (UKE_BUTTONS_DRIVER=1) without proprietary stock ButtonsDxe.inf
+          sed -i 's/UKE_VENDOR_BUTTONS[[:space:]]*=[[:space:]]*1/UKE_VENDOR_BUTTONS             = 0/' uefi-uke/Platforms/Xiaomi/ukePkg/uke.dsc
+          grep -nE 'UKE_VENDOR_BUTTONS|UKE_BUTTONS_DRIVER' uefi-uke/Platforms/Xiaomi/ukePkg/uke.dsc
+          if [ ! -f uefi-uke/Binaries/uke/RawFiles/SecParti.cfg ]; then
+            echo "Note: SecParti.cfg absent from Binaries submodule; guarding RAW.inc for pure open-source build"
+            mkdir -p uefi-uke/Binaries/uke/RawFiles
+            touch uefi-uke/Binaries/uke/RawFiles/SecParti.cfg
+          fi
           if ! (cd UniXNU && ./unixnu build firmware --skip-preflight --uefi ../uefi-uke -D ../UniXNU-uke); then
             for lf in UniXNU/out/uke/*/*/logs/basetools.log UniXNU/out/uke/*/*/logs/firmware.log; do
               if [ -f "$lf" ]; then
