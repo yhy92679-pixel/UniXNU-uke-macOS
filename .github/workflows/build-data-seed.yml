@@ -72,17 +72,34 @@ jobs:
           git -C UniXNU-sm7675-common fetch -q --depth 1 origin "$sha" || git -C UniXNU-sm7675-common fetch -q origin
           git -C UniXNU-sm7675-common checkout -q "$sha"
 
-      - name: Host tools
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: 1
-          HOMEBREW_NO_INSTALL_CLEANUP: 1
-        run: brew install openssl@3 ipsw
+      - name: Install prebuilt ipsw binary and ensure disk headroom
+        run: |
+          set -euo pipefail
+          df -h /
+          # Free unused Xcode apps if free space < 35 GiB (11.4 GB .aea + 14.5 GB .dmg + APFS seed need ~30 GiB)
+          AVAIL_KB=$(df -k / | awk 'NR==2 {print $4}')
+          if [ "$AVAIL_KB" -lt 36700160 ]; then
+            sudo rm -rf /Applications/Xcode*.app /Library/Developer/CoreSimulator /Users/runner/Library/Developer/CoreSimulator 2>/dev/null || true
+          fi
+          df -h /
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_universal.tar.gz \
+            | tar -xz -C "$HOME/.local/bin" ipsw
+          chmod +x "$HOME/.local/bin/ipsw"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/ipsw" version
+          /usr/bin/aea -version || true
 
       - name: Fetch the macOS 27.3 OS member
         working-directory: UniXNU
         run: |
           set -euo pipefail
-          ./unixnu ipsw fetch OS -D ../UniXNU-uke | tee /tmp/os-member.txt
+          if ! ./unixnu ipsw fetch OS -D ../UniXNU-uke 2>&1 | tee /tmp/os-member.txt; then
+            ERR=$(tail -n 15 /tmp/os-member.txt | tr '\n' ' ' | cut -c1-450)
+            echo "::error::ipsw fetch OS failed: $ERR"
+            exit 1
+          fi
+          df -h /
 
       - name: Build the ${{ inputs.data_gib || '60' }} GiB macOS Data seed
         working-directory: UniXNU
@@ -91,19 +108,29 @@ jobs:
           OS=$(tail -1 /tmp/os-member.txt)
           case "$OS" in
             *.aea)
-              PLAIN=$(PYTHONPATH=scripts python3 -c 'import pathlib,sys; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(pathlib.Path(sys.argv[1])))' "$OS" | tail -1)
+              if ! PYTHONPATH=scripts python3 -c 'import pathlib,sys; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(pathlib.Path(sys.argv[1])))' "$OS" 2>&1 | tee /tmp/aea-decrypt.txt; then
+                ERR=$(tail -n 15 /tmp/aea-decrypt.txt | tr '\n' ' ' | cut -c1-450)
+                echo "::error::decrypt_aea failed: $ERR"
+                exit 1
+              fi
+              PLAIN=$(tail -1 /tmp/aea-decrypt.txt)
               rm -f "$OS"
               OS="$PLAIN"
               ;;
           esac
           test -f "$OS"
           echo "OS image: $OS"
+          df -h /
           # Sync official UniXNU/UniXNU scripts/seed-data-grow.py (adds wait_for_container 30s retry on macos-26).
           curl -fsSL https://raw.githubusercontent.com/UniXNU/UniXNU/main/scripts/seed-data-grow.py -o scripts/seed-data-grow.py
           mkdir -p build/macos-data-seed
-          sudo python3 scripts/make-macos-data-seed.py "$OS" build/macos-data-seed/data.dbr \
+          if ! sudo python3 scripts/make-macos-data-seed.py "$OS" build/macos-data-seed/data.dbr \
             --gib "${{ inputs.data_gib || '60' }}" \
-            --volume-uuid "${{ inputs.volume_uuid || 'BB2462E2-040E-4F82-9C69-CACB7A872551' }}"
+            --volume-uuid "${{ inputs.volume_uuid || 'BB2462E2-040E-4F82-9C69-CACB7A872551' }}" 2>&1 | tee /tmp/data-seed.log; then
+            ERR=$(tail -n 15 /tmp/data-seed.log | tr '\n' ' ' | cut -c1-450)
+            echo "::error::make-macos-data-seed failed: $ERR"
+            exit 1
+          fi
           ls -lh build/macos-data-seed/data.dbr
           shasum -a 256 build/macos-data-seed/data.dbr | tee build/macos-data-seed/data.dbr.sha256
 
