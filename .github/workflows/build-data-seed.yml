@@ -8,6 +8,11 @@ name: build-uke-data-seed
 # into existing kernels without a kernel rebuild.
 
 on:
+  push:
+    branches:
+      - 'dualboot-*'
+    paths:
+      - '.github/workflows/build-data-seed.yml'
   workflow_dispatch:
     inputs:
       data_gib:
@@ -68,6 +73,9 @@ jobs:
           git -C UniXNU-sm7675-common checkout -q "$sha"
 
       - name: Host tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: brew install openssl@3 ipsw
 
       - name: Fetch the macOS 27.3 OS member
@@ -76,7 +84,7 @@ jobs:
           set -euo pipefail
           ./unixnu ipsw fetch OS -D ../UniXNU-uke | tee /tmp/os-member.txt
 
-      - name: Build the ${{ inputs.data_gib || '192' }} GiB macOS Data seed
+      - name: Build the ${{ inputs.data_gib || '60' }} GiB macOS Data seed
         working-directory: UniXNU
         run: |
           set -euo pipefail
@@ -94,7 +102,7 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/UniXNU/UniXNU/main/scripts/seed-data-grow.py -o scripts/seed-data-grow.py
           mkdir -p build/macos-data-seed
           sudo python3 scripts/make-macos-data-seed.py "$OS" build/macos-data-seed/data.dbr \
-            --gib "${{ inputs.data_gib || '192' }}" \
+            --gib "${{ inputs.data_gib || '60' }}" \
             --volume-uuid "${{ inputs.volume_uuid || 'BB2462E2-040E-4F82-9C69-CACB7A872551' }}"
           ls -lh build/macos-data-seed/data.dbr
           shasum -a 256 build/macos-data-seed/data.dbr | tee build/macos-data-seed/data.dbr.sha256
@@ -102,7 +110,7 @@ jobs:
       - name: Upload the macOS Data seed
         uses: actions/upload-artifact@v4
         with:
-          name: uke-macos-data-seed-${{ inputs.data_gib || '192' }}g
+          name: uke-macos-data-seed-${{ inputs.data_gib || '60' }}g
           path: |
             UniXNU/build/macos-data-seed/data.dbr
             UniXNU/build/macos-data-seed/data.dbr.sha256

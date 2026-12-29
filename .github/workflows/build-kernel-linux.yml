@@ -6,6 +6,12 @@ name: build-uke-kernel-linux
 # kernel.json, kernel.map.json, logs/) so UniXNU-Updater can consume either seamlessly.
 
 on:
+  push:
+    branches:
+      - 'dualboot-*'
+    paths:
+      - '.github/workflows/build-kernel-linux.yml'
+      - 'drivers/ShengUfs/**'
   workflow_dispatch:
     inputs:
       defconfig:
