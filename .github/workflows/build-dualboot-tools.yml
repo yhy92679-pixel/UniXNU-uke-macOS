@@ -7,6 +7,11 @@ name: build-dualboot-tools
 #      using UniXNU's firmware builder (TARGET=DEBUG) and checks the 5 MiB FD output.
 
 on:
+  push:
+    branches:
+      - 'dualboot-*'
+    paths:
+      - '.github/workflows/build-dualboot-tools.yml'
   workflow_dispatch:
     inputs:
       uefi_repo:
