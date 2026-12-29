@@ -110,25 +110,39 @@ jobs:
           repository: ${{ inputs.uefi_repo || 'TongHuaQWQ/uefi-uke' }}
           ref: ${{ inputs.uefi_ref || 'uke' }}
           path: uefi-uke
-          submodules: false
+          submodules: recursive
 
       - name: Install EDK II / CLANGPDB build dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            clang lld llvm make build-essential uuid-dev nasm acpica-tools \
-            device-tree-compiler mtools python3-venv
+            clang lld llvm make build-essential g++ uuid-dev nasm acpica-tools \
+            device-tree-compiler mtools python3-venv python3-setuptools python3-yaml
           for t in clang lld-link llvm-lib llvm-rc nasm iasl; do
             command -v "$t"
           done
 
-      - name: Fetch edk2 and build 16K SILICIUM_UEFI.fd
+      - name: Fetch edk2 and stage UniXNU tree
         run: |
           set -euo pipefail
           (cd UniXNU && ./unixnu fetch edk2 -D ../UniXNU-uke)
           (cd UniXNU && ./unixnu defconfig uke-macos_defconfig -D ../UniXNU-uke)
           (cd UniXNU && ./unixnu tree -D ../UniXNU-uke)
-          (cd UniXNU && ./unixnu build firmware --skip-preflight --uefi ../uefi-uke -D ../UniXNU-uke)
+
+      - name: Build 16K SILICIUM_UEFI.fd
+        run: |
+          set -euo pipefail
+          if ! (cd UniXNU && ./unixnu build firmware --skip-preflight --uefi ../uefi-uke -D ../UniXNU-uke); then
+            for lf in UniXNU/out/uke/*/*/logs/basetools.log UniXNU/out/uke/*/*/logs/firmware.log; do
+              if [ -f "$lf" ]; then
+                echo "=== $lf (tail) ==="
+                tail -n 40 "$lf"
+                ERR=$(tail -n 15 "$lf" | tr '\n' ' ' | cut -c1-400)
+                echo "::error file=$lf::$ERR"
+              fi
+            done
+            exit 1
+          fi
           mkdir -p out/uefi-16k
           cp uefi-uke/Build/ukePkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd out/uefi-16k/
           cp uefi-uke/BootShim/BootShim.S out/uefi-16k/
