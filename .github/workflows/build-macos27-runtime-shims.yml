@@ -1,0 +1,211 @@
+name: build-macos27-runtime-shims
+
+# Lightweight macOS 27.3 runtime addon shim builder (100% open-source inputs from TongHuaQWQ/UniXNU@macos).
+# Compiles bootshim/apfs_boot_util and bin/unixnu-absentd for arm64e with native 16 KiB code-signature
+# pagesize (--pagesize 16384) to match the native 16K XNU kernel and NativeAdrenoMetalV2.bundle,
+# plus .skipbuddy, LaunchDaemons, and manual-session marker.
+
+on:
+  push:
+    branches:
+      - 'ci/macos27-runtime-shims'
+    paths:
+      - '.github/workflows/build-macos27-runtime-shims.yml'
+  workflow_dispatch:
+    inputs:
+      pagesize:
+        description: 'Code-signature page size in bytes (16384 for native 16K uke)'
+        required: false
+        default: '16384'
+        type: choice
+        options:
+          - '16384'
+          - '4096'
+
+permissions:
+  contents: read
+
+jobs:
+  runtime-shims:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - name: Check out open-source UniXNU runtime shim sources
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU
+          ref: macos
+          sparse-checkout: |
+            scripts/macos-boot-shims
+            scripts/absent-service
+            scripts/build-boot-runtime.py
+          path: UniXNU
+
+      - name: Compile and 16K ad-hoc sign apfs_boot_util and unixnu-absentd
+        env:
+          PAGESIZE: ${{ inputs.pagesize || '16384' }}
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk macosx --show-sdk-path)
+          echo "SDK: $SDK"
+          xcrun clang --version
+
+          OUT="$PWD/out-shims"
+          mkdir -p "$OUT/bootshim" "$OUT/bin" "$OUT/Library/User Template/Non_localized" "$OUT/Library/LaunchDaemons" "$OUT/test/share"
+
+          # 1. bootshim/apfs_boot_util (required when apfs-boot-shim=1 on read-only root container)
+          xcrun --sdk macosx clang -target arm64e-apple-macos15.0 -isysroot "$SDK" \
+            -O2 -Wall -Werror \
+            UniXNU/scripts/macos-boot-shims/apfs_boot_util.c \
+            -o "$OUT/bootshim/apfs_boot_util"
+          codesign --force --sign - --pagesize "$PAGESIZE" --identifier org.unixnu.apfs_boot_util "$OUT/bootshim/apfs_boot_util"
+          codesign --verify --strict "$OUT/bootshim/apfs_boot_util"
+
+          # 2. bin/unixnu-absentd (stand-in for mobileactivationd / cryptexd deny-exec daemons)
+          xcrun --sdk macosx clang -target arm64e-apple-macos15.0 -isysroot "$SDK" \
+            -Os -Wall -Wextra -Werror -fblocks -framework CoreFoundation \
+            UniXNU/scripts/absent-service/absentd.c \
+            -o "$OUT/bin/unixnu-absentd"
+          codesign --force --sign - --pagesize "$PAGESIZE" --identifier org.unixnu.absentd "$OUT/bin/unixnu-absentd"
+          codesign --verify --strict "$OUT/bin/unixnu-absentd"
+
+          # 3. Desktop helper markers & LaunchDaemons
+          printf '\n' > "$OUT/Library/User Template/Non_localized/.skipbuddy"
+          printf '1\n' > "$OUT/test/share/manual-session"
+
+          python3 - "$OUT" "$PAGESIZE" <<'PY'
+          import hashlib, json, plistlib, re, struct, subprocess, sys
+          from pathlib import Path
+
+          out = Path(sys.argv[1])
+          pagesize = int(sys.argv[2])
+
+          # Shader Cache.app symlink LaunchDaemon (matches build-macos27-gpu-addon.yml)
+          shader_cmd = (
+              "source='/Library/GPUBundles/Shader Cache.app'; "
+              "[ -d \"$source\" ] || source='/private/var/ngpu/Applications/Shader Cache.app'; "
+              "destination='/Applications/Shader Cache.app'; "
+              "[ -d \"$source\" ] || exit 0; /bin/mkdir -p /Applications; "
+              "if [ -L \"$destination\" ] || [ ! -e \"$destination\" ]; then "
+              "/bin/ln -sfn \"$source\" \"$destination\"; fi"
+          )
+          (out / 'Library/LaunchDaemons/org.unixnu.shader-cache.install.plist').write_bytes(
+              plistlib.dumps(
+                  dict(Label='org.unixnu.shader-cache.install', RunAtLoad=True, ProgramArguments=['/bin/sh', '-c', shader_cmd]),
+                  fmt=plistlib.FMT_XML,
+              )
+          )
+
+          # Icon cache generation LaunchDaemon (supports both NativeAdrenoMetalV2 and NativeAdrenoMetal)
+          icon_cmd = """restart_icon_services() {
+              for service in iconservicesd iconservicesagent; do
+                  status=0
+                  /usr/bin/pkill -TERM -x "$service" || status=$?
+                  [ "$status" -le 1 ] || return "$status"
+              done
+          }
+          clear_stale_icon_caches() (
+              root=$1
+              build="$root/Library/GPUBundles/NativeAdrenoMetalV2.bundle/Contents/Resources/gpu-build.json"
+              [ -f "$build" ] || build="$root/Library/GPUBundles/NativeAdrenoMetal.bundle/Contents/Resources/gpu-build.json"
+              state="$root/private/var/db/unixnu"
+              marker="$state/icon-cache-build"
+              [ -f "$build" ] || exit 0
+              identity=$(/usr/bin/shasum -a 256 < "$build") || exit 1
+              [ "$identity" != "$(/bin/cat "$marker" 2>/dev/null)" ] || exit 0
+              [ ! -d "$marker" ] || exit 1
+              /bin/mkdir -p "$state" || exit 1
+              stamp=$(/bin/mktemp "$state/.icon-cache-build.XXXXXXXX") || exit 1
+              trap '/bin/rm -f "$stamp"' EXIT
+              printf '%s\\n' "$identity" > "$stamp" || exit 1
+              /bin/rm -rf "$root/Library/Caches/com.apple.iconservices.store" || exit 1
+              folders="$root/private/var/folders"
+              if [ -d "$folders" ]; then
+                  for bucket in "$folders"/*; do
+                      [ -d "$bucket" ] || continue
+                      [ ! -L "$bucket" ] || continue
+                      [ "${bucket##*/}" != "zz" ] || continue
+                      [ -r "$bucket" ] && [ -x "$bucket" ] || exit 1
+                      for sub in "$bucket"/*; do
+                          [ -d "$sub" ] || continue
+                          [ ! -L "$sub" ] || continue
+                          [ -r "$sub" ] && [ -x "$sub" ] || exit 1
+                          for target in "$sub/C/com.apple.iconservices" "$sub/C/com.apple.iconservices.store"; do
+                              [ -e "$target" ] || [ -L "$target" ] || continue
+                              /bin/rm -rf -- "$target" || exit 1
+                          done
+                      done
+                  done
+              fi
+              /bin/mv -f "$stamp" "$marker" || exit 1
+              restart_icon_services
+          )
+          [ "$(/bin/cat /private/var/ngpu/test/share/manual-session 2>/dev/null)" = 1 ] || exit 0
+          clear_stale_icon_caches ""
+          """
+          (out / 'Library/LaunchDaemons/org.unixnu.icon-cache.generation.plist').write_bytes(
+              plistlib.dumps(
+                  dict(Label='org.unixnu.icon-cache.generation', RunAtLoad=True, ProgramArguments=['/bin/sh', '-c', icon_cmd]),
+                  fmt=plistlib.FMT_XML,
+              )
+          )
+
+          def verify_macho_cs(path: Path):
+              raw = path.read_bytes()
+              assert raw[:4] == b'\xcf\xfa\xed\xfe', f'Not MH_MAGIC_64: {path}'
+              cputype, cpusubtype = struct.unpack_from('<II', raw, 4)
+              assert cputype == 0x0100000c and (cpusubtype & 0xff) == 2, f'Not arm64e: {cputype:#x}/{cpusubtype:#x}'
+              pos = 32
+              sig = None
+              for _ in range(struct.unpack_from('<I', raw, 16)[0]):
+                  cmd, n = struct.unpack_from('<II', raw, pos)
+                  if cmd == 29:
+                      st, sz = struct.unpack_from('<II', raw, pos + 8)
+                      sig = raw[st:st + sz]
+                  pos += n
+              assert sig and sig[:4] == bytes.fromhex('fade0cc0')
+              slot, off = struct.unpack_from('>II', sig, 12)
+              assert slot == 0
+              magic, length, ver, flags, table, ident, special, count, limit = struct.unpack_from('>9I', sig, off)
+              cd = sig[off:off + length]
+              ps = 1 << cd[39]
+              assert magic == 0xfade0c02 and ps == pagesize, f'Unexpected cs pagesize {ps} != {pagesize}'
+              cdhash = hashlib.sha256(cd).hexdigest()[:40]
+              cs_out = subprocess.run(['codesign', '--display', '--verbose=4', str(path)], check=True, capture_output=True, text=True).stderr
+              m = re.search(r'^CDHash=([0-9a-fA-F]{40})$', cs_out, re.M)
+              assert m and m.group(1).lower() == cdhash, f'CDHash mismatch: {m} vs {cdhash}'
+              return dict(
+                  path=path.relative_to(out).as_posix(),
+                  size=len(raw),
+                  sha256=hashlib.sha256(raw).hexdigest(),
+                  cdhash=cdhash,
+                  cs_pagesize=ps,
+                  code_pages=count,
+              )
+
+          bins = [
+              verify_macho_cs(out / 'bootshim/apfs_boot_util'),
+              verify_macho_cs(out / 'bin/unixnu-absentd'),
+          ]
+          unixnu_sha = subprocess.check_output(['git', '-C', 'UniXNU', 'rev-parse', 'HEAD'], text=True).strip()
+          manifest = dict(
+              source_repo='TongHuaQWQ/UniXNU',
+              source_ref='macos',
+              source_commit=unixnu_sha,
+              pagesize=pagesize,
+              cdhashes=[b['cdhash'] for b in bins],
+              executables=bins,
+              files={p.relative_to(out).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                     for p in sorted(out.rglob('*')) if p.is_file()},
+          )
+          (out / 'shims-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: Upload macOS 27.3 16K runtime shims artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-macos27-runtime-shims
+          path: out-shims/
+          if-no-files-found: error
+          retention-days: 14
