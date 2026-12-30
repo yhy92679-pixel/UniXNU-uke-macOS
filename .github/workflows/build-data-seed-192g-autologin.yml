@@ -20,13 +20,17 @@ on:
         description: 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID'
         required: false
         default: 'BB2462E2-040E-4F82-9C69-CACB7A872551'
+      runner:
+        description: 'macOS runner label'
+        required: false
+        default: 'macos-15-intel'
 
 permissions:
   contents: read
 
 jobs:
   data-seed-192g:
-    runs-on: macos-26-intel
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
     steps:
       - name: Check out device repository (main)
