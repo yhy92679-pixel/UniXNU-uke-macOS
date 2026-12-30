@@ -12,24 +12,41 @@ permissions:
 
 jobs:
   uefi-clean:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
 
     steps:
-      - name: Check out UniXNU core (for UniXNUPkg & DarwinBootPkg)
+      - name: Check out device repository (upstream main for board.toml)
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU-uke-macOS
+          ref: main
+          path: UniXNU-uke
+
+      - name: Check out UniXNU core (macos)
         uses: actions/checkout@v4
         with:
           repository: TongHuaQWQ/UniXNU
           ref: macos
           path: UniXNU
+          submodules: recursive
 
-      - name: Init DarwinBoot submodule (DarwinBootPkg)
-        working-directory: UniXNU
+      - name: Check out SM7675 SoC layer
         run: |
           set -euo pipefail
-          git submodule update --init --depth 1 drivers/DarwinBoot
-          cp -R drivers/DarwinBoot/DarwinBootPkg package/DarwinBootPkg
-          ls -la package/DarwinBootPkg/Driver/DarwinBoot.inf
+          python3 - <<'PY' > /tmp/sm7675.txt
+          import tomllib
+          d = tomllib.load(open('UniXNU-uke/feeds.toml', 'rb'))
+          s = next(x for x in d['source'] if x['name'] == 'sm7675')
+          print(s['git'])
+          print(s['commit'])
+          PY
+          url=$(sed -n 1p /tmp/sm7675.txt)
+          sha=$(sed -n 2p /tmp/sm7675.txt)
+          git init -q UniXNU-sm7675-common
+          git -C UniXNU-sm7675-common remote add origin "$url"
+          git -C UniXNU-sm7675-common fetch -q --depth 1 origin "$sha" || git -C UniXNU-sm7675-common fetch -q origin
+          git -C UniXNU-sm7675-common checkout -q "$sha"
 
       - name: Check out uefi-uke (1e5b0005) with submodules
         uses: actions/checkout@v4
@@ -39,7 +56,7 @@ jobs:
           submodules: recursive
           path: uefi-uke
 
-      - name: Apply pure open-source keypad + gSecEntryArg0 D-cache clean + initrd fallback patch
+      - name: Apply pure open-source keypad + gSecEntryArg0 D-cache clean + UKEESP FAT32 fallback
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -52,7 +69,7 @@ jobs:
           t = t.replace('UKE_VENDOR_BUTTONS             = 1', 'UKE_VENDOR_BUTTONS             = 0', 1)
           dsc.write_text(t, 'utf-8')
 
-          # Guard empty SecParti.cfg placeholder so RAW.inc needs zero proprietary ROM download
+          # Guard empty SecParti.cfg placeholder for pure open-source build
           secp = Path('uefi-uke/Binaries/uke/RawFiles/SecParti.cfg')
           secp.parent.mkdir(parents=True, exist_ok=True)
           if not secp.exists():
@@ -72,8 +89,7 @@ jobs:
           )
           mep.write_text(mt.replace(needle, repl, 1), 'utf-8')
 
-          # 3. UkeBootMemoryDxe.c: add safe FAT32 scan fallback inside statically mapped
-          #    ABL initrd handoff (0xB2000000..0xB8000000) if x0 is 0/invalid or initrd < 0x80000000.
+          # 3. UkeBootMemoryDxe.c: add safe UKEESP FAT32 scan fallback across statically mapped low DRAM
           udx = Path('uefi-uke/Platforms/Xiaomi/ukePkg/Drivers/UkeBootMemoryDxe/UkeBootMemoryDxe.c')
           ut = udx.read_text('utf-8')
 
@@ -84,6 +100,14 @@ jobs:
             IN UINT64  RawDtb
             )
           {
+            STATIC CONST RANGE  Windows[] = {
+              { 0xB2000000ULL, 0xB8000000ULL },
+              { 0xA80C0000ULL, 0xB2000000ULL },
+              { 0xBAB00000ULL, 0xC3A00000ULL },
+              { 0x8BC00000ULL, 0x98800000ULL },
+              { 0xF3800000ULL, 0xFC800000ULL }
+            };
+            UINTN       Win;
             UINT64      Addr;
             UINT8       *P;
             UINT32      TotSec;
@@ -95,56 +119,56 @@ jobs:
               return;
             }
 
-            // Record raw x0 in InitrdStart initially for diagnostics if scan misses
             if (mMemStatus.InitrdStart == 0) {
               mMemStatus.InitrdStart = RawDtb;
             }
 
-            for (Addr = 0xB2000000ULL; Addr <= 0xB7F00000ULL; Addr += 0x1000ULL) {
-              P = (UINT8 *)(UINTN)Addr;
-              if ((P[0] == 0xEB) && (P[2] == 0x90) && (P[510] == 0x55) && (P[511] == 0xAA) &&
-                  (CompareMem (P + 82, "FAT32   ", 8) == 0))
-              {
-                TotSec = ReadUnaligned32 ((UINT32 *)(P + 32));
-                Size   = (UINT64)TotSec * (UINT64)RAM_BLOCK_SIZE;
-                if ((TotSec >= 2048) && (Size <= (0xB8000000ULL - Addr))) {
-                  mRamBase                = P;
-                  mMedia.MediaId          = 1;
-                  mMedia.RemovableMedia   = FALSE;
-                  mMedia.MediaPresent     = TRUE;
-                  mMedia.LogicalPartition = FALSE;
-                  mMedia.ReadOnly         = TRUE;
-                  mMedia.WriteCaching     = FALSE;
-                  mMedia.BlockSize        = RAM_BLOCK_SIZE;
-                  mMedia.IoAlign          = 1;
-                  mMedia.LastBlock        = (UINT64)TotSec - 1;
+            for (Win = 0; Win < ARRAY_SIZE (Windows); Win++) {
+              for (Addr = Windows[Win].Base; Addr + 0x100000ULL <= Windows[Win].End; Addr += 0x1000ULL) {
+                P = (UINT8 *)(UINTN)Addr;
+                if ((P[0] == 0xEB) && (P[2] == 0x90) && (P[510] == 0x55) && (P[511] == 0xAA) &&
+                    (CompareMem (P + 71, "UKEESP     ", 11) == 0) &&
+                    (CompareMem (P + 82, "FAT32   ", 8) == 0))
+                {
+                  TotSec = ReadUnaligned32 ((UINT32 *)(P + 32));
+                  Size   = (UINT64)TotSec * (UINT64)RAM_BLOCK_SIZE;
+                  if ((TotSec >= 2048) && (Size <= (Windows[Win].End - Addr))) {
+                    mRamBase                = P;
+                    mMedia.MediaId          = 1;
+                    mMedia.RemovableMedia   = FALSE;
+                    mMedia.MediaPresent     = TRUE;
+                    mMedia.LogicalPartition = FALSE;
+                    mMedia.ReadOnly         = TRUE;
+                    mMedia.WriteCaching     = FALSE;
+                    mMedia.BlockSize        = RAM_BLOCK_SIZE;
+                    mMedia.IoAlign          = 1;
+                    mMedia.LastBlock        = (UINT64)TotSec - 1;
 
-                  Handle = NULL;
-                  Status = gBS->InstallMultipleProtocolInterfaces (
-                                  &Handle,
-                                  &gEfiDevicePathProtocolGuid,
-                                  &mDevicePath,
-                                  &gEfiBlockIoProtocolGuid,
-                                  &mBlockIo,
-                                  NULL
-                                  );
-                  mMemStatus.InitrdStart     = Addr;
-                  mMemStatus.InitrdEnd       = Addr + Size;
-                  mMemStatus.InitrdPublished = EFI_ERROR (Status) ? 0 : 1;
-                  DEBUG ((DEBUG_WARN, "UKEMEM: fallback FAT32 initrd 0x%lx-0x%lx %r\\n", Addr, Addr + Size, Status));
-                  return;
+                    Handle = NULL;
+                    Status = gBS->InstallMultipleProtocolInterfaces (
+                                    &Handle,
+                                    &gEfiDevicePathProtocolGuid,
+                                    &mDevicePath,
+                                    &gEfiBlockIoProtocolGuid,
+                                    &mBlockIo,
+                                    NULL
+                                    );
+                    mMemStatus.InitrdStart     = Addr;
+                    mMemStatus.InitrdEnd       = Addr + Size;
+                    mMemStatus.InitrdPublished = EFI_ERROR (Status) ? 0 : 1;
+                    DEBUG ((DEBUG_WARN, "UKEMEM: fallback UKEESP FAT32 0x%lx-0x%lx %r\\n", Addr, Addr + Size, Status));
+                    return;
+                  }
                 }
               }
             }
           }
           '''
 
-          # Insert PublishInitrdFallback right before UkeBootMemoryDxeEntry
           anchor1 = 'EFI_STATUS\nEFIAPI\nUkeBootMemoryDxeEntry ('
           assert anchor1 in ut, 'UkeBootMemoryDxeEntry anchor not found'
           ut = ut.replace(anchor1, fallback_fn + '\n' + anchor1, 1)
 
-          # Reject invalid non-DRAM initrd addresses (< 0x80000000) in PublishInitrd so fallback handles them
           anchor2 = '  if (End <= Start) {\n    DEBUG ((DEBUG_WARN , "UKEMEM: initrd 0x%lx-0x%lx is empty\\n", Start, End));\n    return;\n  }'
           assert anchor2 in ut, 'PublishInitrd End <= Start anchor not found'
           ut = ut.replace(
@@ -153,8 +177,7 @@ jobs:
               1,
           )
 
-          # Call PublishInitrdFallback when Hob==NULL, Dtb invalid, or PublishInitrd didn't publish
-          old_tail = '''  Hob = GetFirstGuidHob (&gSiliciumEntryArgHobGuid);
+          old_tail = '\n'.join(line[10:] if line.startswith('          ') else line for line in '''  Hob = GetFirstGuidHob (&gSiliciumEntryArgHobGuid);
             if (Hob == NULL) {
               DEBUG ((DEBUG_WARN , "UKEMEM: no entry argument HOB\\n"));
               return EFI_SUCCESS;
@@ -173,13 +196,10 @@ jobs:
 
             AddMemory ((VOID *)(UINTN)Dtb);
             PublishInitrd ((VOID *)(UINTN)Dtb);
-            return EFI_SUCCESS;'''
-
-          # Match with actual 2-space indent in file
-          old_tail = '\n'.join(line[10:] if line.startswith('          ') else line for line in old_tail.splitlines())
+            return EFI_SUCCESS;'''.splitlines())
           assert old_tail in ut, 'UkeBootMemoryDxeEntry tail not found'
 
-          new_tail = '''  Hob = GetFirstGuidHob (&gSiliciumEntryArgHobGuid);
+          new_tail = '\n'.join(line[10:] if line.startswith('          ') else line for line in '''  Hob = GetFirstGuidHob (&gSiliciumEntryArgHobGuid);
             if (Hob == NULL) {
               DEBUG ((DEBUG_WARN , "UKEMEM: no entry argument HOB\\n"));
               PublishInitrdFallback (0);
@@ -201,57 +221,56 @@ jobs:
             AddMemory ((VOID *)(UINTN)Dtb);
             PublishInitrd ((VOID *)(UINTN)Dtb);
             PublishInitrdFallback (Dtb);
-            return EFI_SUCCESS;'''
-          new_tail = '\n'.join(line[10:] if line.startswith('          ') else line for line in new_tail.splitlines())
+            return EFI_SUCCESS;'''.splitlines())
           ut = ut.replace(old_tail, new_tail, 1)
           udx.write_text(ut, 'utf-8')
           print('[OK] All 3 patches applied cleanly!')
           PY
 
-      - name: Install host build dependencies
+      - name: Install EDK II / CLANGPDB build dependencies
         run: |
-          set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq \
-            build-essential clang lld llvm nasm uuid-dev \
-            gcc-aarch64-linux-gnu python3-venv python3-pip \
-            device-tree-compiler gettext mono-devel ca-certificates-mono
-          sudo curl -fsSL https://dist.nuget.org/win-x86-commandline/latest/nuget.exe -o /usr/local/lib/nuget.exe
-          printf '#!/bin/sh\nexec mono /usr/local/lib/nuget.exe "$@"\n' | sudo tee /usr/local/bin/nuget >/dev/null
-          sudo chmod +x /usr/local/bin/nuget
-          python3 -m venv .venv-edk2
-          .venv-edk2/bin/pip install --quiet --upgrade pip
-          .venv-edk2/bin/pip install --quiet -r uefi-uke/pip-requirements.txt
-          echo "$PWD/.venv-edk2/bin" >> "$GITHUB_PATH"
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang lld llvm make build-essential g++ uuid-dev nasm acpica-tools \
+            device-tree-compiler mtools python3-venv python3-setuptools python3-yaml
 
-      - name: Build clean open-source uke UEFI (DEBUG, ENABLE_SECUREBOOT=0, UKE_VENDOR_BUTTONS=0)
-        working-directory: uefi-uke
-        env:
-          CLANGPDB_AARCH64_PREFIX: aarch64-linux-gnu-
-          UNIXNU_PACKAGE_DIR: ${{ github.workspace }}/UniXNU/package
-          DARWINBOOT_PACKAGE_DIR: ${{ github.workspace }}/UniXNU/drivers/DarwinBoot
+      - name: Fetch edk2 and stage UniXNU tree
         run: |
           set -euo pipefail
-          ../.venv-edk2/bin/python3 ./build_uefi.py -d uke -r DEBUG
-          ls -lh BootShim/BootShim.bin Build/ukePkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd
+          (cd UniXNU && ./unixnu fetch edk2 -D ../UniXNU-uke)
+          (cd UniXNU && ./unixnu defconfig uke-macos_defconfig -D ../UniXNU-uke)
+          (cd UniXNU && ./unixnu tree -D ../UniXNU-uke)
 
-      - name: Pack ANDROID! v4 UEFI boot image + raw FD + SHA-256
+      - name: Build 16K SILICIUM_UEFI.fd via unixnu build firmware (EDK2)
         run: |
           set -euo pipefail
+          if ! (cd UniXNU && ./unixnu build firmware --skip-preflight --uefi ../uefi-uke -D ../UniXNU-uke); then
+            for lf in UniXNU/out/uke/*/*/logs/basetools.log UniXNU/out/uke/*/*/logs/firmware.log; do
+              if [ -f "$lf" ]; then
+                echo "=== $lf (errors) ==="
+                grep -inE 'error|fatal|not found|traceback|missing|no such file|failed' "$lf" | tail -n 30 || true
+              fi
+            done
+            exit 1
+          fi
           mkdir -p out-uefi
-          cp uefi-uke/BootShim/BootShim.bin out-uefi/
           cp uefi-uke/Build/ukePkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd out-uefi/
+          clang --target=aarch64-none-elf -c -DFD_BASE=0xA7100000 -DFD_SIZE=0x500000 -DREQUIRES_KERNEL_HEADER=1 \
+            uefi-uke/BootShim/BootShim.S -o out-uefi/shim.o
+          llvm-objcopy -O binary out-uefi/shim.o out-uefi/BootShim.bin
+          rm -f out-uefi/shim.o
           python3 - <<'PY'
           import gzip, hashlib, pathlib, struct
 
-          uefi = pathlib.Path('uefi-uke')
-          bs = (uefi / 'BootShim/BootShim.bin').read_bytes()
-          fd = (uefi / 'Build/ukePkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd').read_bytes()
-          payload = gzip.compress(bs + fd, compresslevel=9)
-          dtb = (uefi / 'Resources/DTBs/uke.dtb').read_bytes()
+          out = pathlib.Path('out-uefi')
+          bs = (out / 'BootShim.bin').read_bytes()
+          fd = (out / 'SILICIUM_UEFI.fd').read_bytes()
+          assert len(bs) == 192 and len(fd) == 5242880
+          payload = gzip.compress(bs + fd, compresslevel=9, mtime=0)
+          dtb = pathlib.Path('uefi-uke/Resources/DTBs/uke.dtb').read_bytes()
           kbytes = payload + dtb
 
-          boot_img = pathlib.Path('out-uefi/boot-uke-clean.img')
+          boot_img = out / 'boot-uke-edk2-clean.img'
           hdr = bytearray(4096)
           hdr[0:8] = b'ANDROID!'
           struct.pack_into('<IIII', hdr, 8, len(kbytes), 0, 0x1E0001AC, 1584)
@@ -260,15 +279,15 @@ jobs:
           boot_img.write_bytes(bytes(hdr) + kbytes + bytes(pad))
 
           sha = hashlib.sha256(boot_img.read_bytes()).hexdigest()
-          (pathlib.Path('out-uefi/boot-uke-clean.img.sha256')).write_text(f'{sha}  boot-uke-clean.img\n')
-          print(f'[OK] Packed boot-uke-clean.img ({boot_img.stat().st_size:,} B) sha256={sha}')
+          (out / 'boot-uke-edk2-clean.img.sha256').write_text(f'{sha}  boot-uke-edk2-clean.img\n')
+          print(f'[OK] Packed boot-uke-edk2-clean.img ({boot_img.stat().st_size:,} B) sha256={sha}')
           PY
           ls -lh out-uefi/
 
-      - name: Upload clean UEFI artifact
+      - name: Upload EDK2 clean UEFI artifact
         uses: actions/upload-artifact@v4
         with:
-          name: uke-uefi-clean
+          name: uke-uefi-edk2-clean
           path: out-uefi/
           if-no-files-found: error
           retention-days: 14
