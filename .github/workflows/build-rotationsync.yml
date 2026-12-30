@@ -1,0 +1,32 @@
+name: build-uke-rotationsync
+on:
+  push:
+    branches: ['ci/macos27-runtime-shims']
+    paths: ['.github/workflows/build-rotationsync.yml']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU-uke-macOS
+          ref: main
+      - name: Compile and 16K-sign uke-rotationsync
+        run: |
+          mkdir -p out
+          clang -O2 -fobjc-arc -target arm64e-apple-macos15.0 \
+            -framework Foundation -framework IOKit -framework CoreGraphics \
+            tools/rotationsync/uke-rotationsync.m -o out/uke-rotationsync
+          codesign -s - -f --pagesize 16384 --identifier org.unixnu.uke-rotationsync out/uke-rotationsync
+          codesign --display --verbose=4 out/uke-rotationsync 2>&1 | tee out/codesign.txt
+          shasum -a 256 out/uke-rotationsync > out/uke-rotationsync.sha256
+          cp tools/rotationsync/com.uke.rotationsync.plist out/
+          ls -la out/
+          cat out/uke-rotationsync.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uke-rotationsync-macos-arm64e
+          path: out/
