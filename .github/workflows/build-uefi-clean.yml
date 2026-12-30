@@ -69,6 +69,20 @@ jobs:
           t = t.replace('UKE_VENDOR_BUTTONS             = 1', 'UKE_VENDOR_BUTTONS             = 0', 1)
           dsc.write_text(t, 'utf-8')
 
+          # 1b. Protect HyperOS 3 ABL live DTB (observed at x0=0xB1103000!) and ABL initrd from DXE Heap clobber:
+          #     Shrink DXE Heap to 0xA80C0000..0xAA000000 (31.25 MiB; SEC needs ~6 MiB, DXE Heap high adds 143 MiB)
+          #     and expand ABL initrd handoff reservation to 0xAA000000..0xB8000000 (224 MiB, 2 MiB-aligned).
+          mml = Path('uefi-uke/Platforms/Xiaomi/ukePkg/Library/MemoryMapLib/MemoryMapLib.c')
+          mt_mm = mml.read_text('utf-8')
+          old_dxe = '{"DXE Heap", 0xA80C0000, 0x09F40000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},'
+          new_dxe = '{"DXE Heap", 0xA80C0000, 0x01F40000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},'
+          old_abl = '{"ABL initrd handoff", 0xB2000000, 0x06000000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},'
+          new_abl = '{"ABL initrd handoff", 0xAA000000, 0x0E000000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},'
+          assert old_dxe in mt_mm, 'DXE Heap line not found in MemoryMapLib.c'
+          assert old_abl in mt_mm, 'ABL initrd handoff line not found in MemoryMapLib.c'
+          mt_mm = mt_mm.replace(old_dxe, new_dxe, 1).replace(old_abl, new_abl, 1)
+          mml.write_text(mt_mm, 'utf-8')
+
           # Guard empty SecParti.cfg placeholder for pure open-source build
           secp = Path('uefi-uke/Binaries/uke/RawFiles/SecParti.cfg')
           secp.parent.mkdir(parents=True, exist_ok=True)
@@ -101,8 +115,7 @@ jobs:
             )
           {
             STATIC CONST RANGE  Windows[] = {
-              { 0xB2000000ULL, 0xB8000000ULL },
-              { 0xA80C0000ULL, 0xB2000000ULL },
+              { 0xAA000000ULL, 0xB8000000ULL },
               { 0xBAB00000ULL, 0xC3A00000ULL },
               { 0x8BC00000ULL, 0x98800000ULL },
               { 0xF3800000ULL, 0xFC800000ULL }
