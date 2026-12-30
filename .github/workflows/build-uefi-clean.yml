@@ -31,6 +31,15 @@ jobs:
           path: UniXNU
           submodules: recursive
 
+      - name: Switch DarwinBoot to r16-uke (510e17dc) and apply 16K 32 MiB alignment patch
+        run: |
+          set -euo pipefail
+          rm -rf UniXNU/drivers/DarwinBoot
+          git clone --depth 1 --branch r16-uke https://github.com/TongHuaQWQ/DarwinBoot.git UniXNU/drivers/DarwinBoot
+          git -C UniXNU/drivers/DarwinBoot rev-parse HEAD
+          git -C UniXNU/drivers/DarwinBoot apply "$PWD/UniXNU-uke/patches/exp-16k/darwinboot-32mb-block.patch"
+          grep -n 'BLOCK_SIZE' UniXNU/drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.c
+
       - name: Check out SM7675 SoC layer
         run: |
           set -euo pipefail
@@ -253,6 +262,12 @@ jobs:
           (cd UniXNU && ./unixnu fetch edk2 -D ../UniXNU-uke)
           (cd UniXNU && ./unixnu defconfig uke-macos_defconfig -D ../UniXNU-uke)
           (cd UniXNU && ./unixnu tree -D ../UniXNU-uke)
+          # Ensure staged tree carries patched r16-uke 32 MiB DarwinBoot (in case tree.py skips/overrides it)
+          for db in UniXNU/out/uke/*/*/tree/drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.c; do
+            echo "Checking staged $db:"
+            grep -n 'BLOCK_SIZE' "$db"
+            grep -q 'SIZE_32MB' "$db"
+          done
 
       - name: Build 16K SILICIUM_UEFI.fd via unixnu build firmware (EDK2)
         run: |
