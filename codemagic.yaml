@@ -6,22 +6,6 @@ workflows:
     environment:
       xcode: "26.6"
     scripts:
-      - name: "Preflight: macOS APFS image support"
-        script: |
-          set -euo pipefail
-          sw_vers
-          test "$(uname -m)" = arm64
-          sudo -n true
-          df -h "$CM_BUILD_DIR"
-          scratch=$(mktemp -d)
-          image="$scratch/verify.cdr"
-          hdiutil create -size 512m -layout NONE -fs APFS -volname UKECI -type UDTO "$image"
-          hdiutil attach -nomount -nobrowse -plist "$image" > "$scratch/attach.plist"
-          disk=$(python3 -c 'import plistlib,sys,re; a=plistlib.load(open(sys.argv[1],"rb")); ds=[x["dev-entry"] for x in a["system-entities"] if re.fullmatch(r"/dev/disk[0-9]+",x.get("dev-entry",""))]; print(ds[0])' "$scratch/attach.plist")
-          test -n "$disk"
-          diskutil apfs list "$disk"
-          hdiutil detach "$disk"
-          rm -rf "$scratch"
       - name: "Fetch exact public author sources and host tools"
         script: |
           set -euo pipefail
