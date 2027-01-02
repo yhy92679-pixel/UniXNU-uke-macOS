@@ -27,7 +27,7 @@ workflows:
         script: |
           set -euo pipefail
           cd "$CM_BUILD_DIR/seed-work/UniXNU"
-          ./unixnu ipsw fetch OS -D ../UniXNU-uke | tee "$CM_BUILD_DIR/seed-work/os-member.txt"
+          ./unixnu ipsw fetch OS -D ../UniXNU-uke --local-module soc:sm7675=../UniXNU-sm7675-common | tee "$CM_BUILD_DIR/seed-work/os-member.txt"
           OS=$(tail -1 "$CM_BUILD_DIR/seed-work/os-member.txt")
           case "$OS" in
             *.aea)
