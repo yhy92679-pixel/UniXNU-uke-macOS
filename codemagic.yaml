@@ -1,8 +1,8 @@
 workflows:
   uke-data-seed-192g:
-    name: "Pad 7 v1.1.0 Data seed 192GiB (one manual M4 build)"
+    name: "Pad 7 v1.1.0 Data seed 192GiB (preconfigured local setup)"
     instance_type: mac_mini_m4
-    max_build_duration: 50
+    max_build_duration: 29
     environment:
       xcode: "26.6"
     scripts:
@@ -22,10 +22,12 @@ workflows:
           git -C UniXNU-sm7675-common remote add origin https://github.com/Allenwdk/UniXNU-sm7675-common.git
           git -C UniXNU-sm7675-common fetch --depth 1 origin e5c8d35c32381613e72d37b5dfdc3d65c923b39e
           git -C UniXNU-sm7675-common checkout -q --detach FETCH_HEAD
+          python3 UniXNU/scripts/make-macos-data-seed.py --help | grep -- --auto-login
           brew install openssl@3 ipsw
-      - name: "Create and verify 192GiB APFS Data seed"
+      - name: "Create and verify preconfigured 192GiB APFS Data seed"
         script: |
           set -euo pipefail
+          set +x
           cd "$CM_BUILD_DIR/seed-work/UniXNU"
           ./unixnu ipsw fetch OS -D ../UniXNU-uke --local-module soc:sm7675=../UniXNU-sm7675-common | tee "$CM_BUILD_DIR/seed-work/os-member.txt"
           OS=$(tail -1 "$CM_BUILD_DIR/seed-work/os-member.txt")
@@ -41,7 +43,10 @@ workflows:
           curl -fsSL --retry 2 https://raw.githubusercontent.com/UniXNU/UniXNU/87ed267981e768302a40eae2cdce466d82af3380/scripts/seed-data-grow.py -o scripts/seed-data-grow.py
           out="$CM_BUILD_DIR/seed-output"
           mkdir -p "$out"
-          sudo -n python3 scripts/make-macos-data-seed.py "$OS" "$out/data.dbr" --gib 192 --volume-uuid BB2462E2-040E-4F82-9C69-CACB7A872551
+          ACCOUNT_PASS=$(python3 -c 'import secrets; print(secrets.token_hex(12))')
+          (umask 077; printf 'Local account: unixnu\nTemporary password: %s\n' "$ACCOUNT_PASS" > "$out/local-account.txt")
+          sudo -n python3 scripts/make-macos-data-seed.py "$OS" "$out/data.dbr" --gib 192 --volume-uuid BB2462E2-040E-4F82-9C69-CACB7A872551 --skip-setup --user "unixnu:$ACCOUNT_PASS" --auto-login
+          unset ACCOUNT_PASS
           python3 -c 'import struct,sys; f=open(sys.argv[1],"rb"); h=f.read(32); assert h[:8]==b"DBRDISK1"; assert struct.unpack_from("<Q",h,16)[0]==192*1024**3; print("Verified DBRDISK1 logical capacity 192GiB")' "$out/data.dbr"
           cd "$out"
           shasum -a 256 data.dbr > data.dbr.sha256
@@ -50,3 +55,4 @@ workflows:
     artifacts:
       - seed-output/data.dbr
       - seed-output/data.dbr.sha256
+      - seed-output/local-account.txt
