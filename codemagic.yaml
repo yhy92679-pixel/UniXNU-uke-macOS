@@ -1,0 +1,68 @@
+workflows:
+  uke-data-seed-192g:
+    name: "Pad 7 v1.1.0 Data seed 192GiB (one manual M4 build)"
+    instance_type: mac_mini_m4
+    max_build_duration: 50
+    environment:
+      xcode: "26.6"
+    scripts:
+      - name: "Preflight: macOS APFS image support"
+        script: |
+          set -euo pipefail
+          sw_vers
+          test "$(uname -m)" = arm64
+          sudo -n true
+          df -h "$CM_BUILD_DIR"
+          scratch=$(mktemp -d)
+          image="$scratch/verify.cdr"
+          hdiutil create -size 512m -layout NONE -fs APFS -volname UKECI -type UDTO "$image"
+          hdiutil attach -nomount -nobrowse -plist "$image" > "$scratch/attach.plist"
+          disk=$(python3 -c 'import plistlib,sys,re; a=plistlib.load(open(sys.argv[1],"rb")); ds=[x["dev-entry"] for x in a["system-entities"] if re.fullmatch(r"/dev/disk[0-9]+",x.get("dev-entry",""))]; print(ds[0])' "$scratch/attach.plist")
+          test -n "$disk"
+          diskutil apfs list "$disk"
+          hdiutil detach "$disk"
+          rm -rf "$scratch"
+      - name: "Fetch exact public author sources and host tools"
+        script: |
+          set -euo pipefail
+          mkdir -p "$CM_BUILD_DIR/seed-work"
+          cd "$CM_BUILD_DIR/seed-work"
+          git clone --depth 1 -b v1.1.0 https://github.com/TongHuaQWQ/UniXNU-uke-macOS.git UniXNU-uke
+          test "$(git -C UniXNU-uke rev-parse HEAD)" = f4b3c859fd77edce3e443387d203e9c416b05910
+          git init -q UniXNU
+          git -C UniXNU remote add origin https://github.com/TongHuaQWQ/UniXNU.git
+          git -C UniXNU fetch --depth 1 origin daafee36c6f16d3d0734cf403170e074755ea6cb
+          git -C UniXNU checkout -q --detach FETCH_HEAD
+          git -C UniXNU submodule update --init --recursive --depth 1
+          git init -q UniXNU-sm7675-common
+          git -C UniXNU-sm7675-common remote add origin https://github.com/Allenwdk/UniXNU-sm7675-common.git
+          git -C UniXNU-sm7675-common fetch --depth 1 origin e5c8d35c32381613e72d37b5dfdc3d65c923b39e
+          git -C UniXNU-sm7675-common checkout -q --detach FETCH_HEAD
+          brew install openssl@3 ipsw
+      - name: "Create and verify 192GiB APFS Data seed"
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/seed-work/UniXNU"
+          ./unixnu ipsw fetch OS -D ../UniXNU-uke | tee "$CM_BUILD_DIR/seed-work/os-member.txt"
+          OS=$(tail -1 "$CM_BUILD_DIR/seed-work/os-member.txt")
+          case "$OS" in
+            *.aea)
+              PLAIN=$(PYTHONPATH=scripts python3 -c 'import pathlib,sys; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(pathlib.Path(sys.argv[1])))' "$OS" | tail -1)
+              test -f "$PLAIN"
+              rm -f "$OS"
+              OS="$PLAIN"
+              ;;
+          esac
+          test -f "$OS"
+          curl -fsSL --retry 2 https://raw.githubusercontent.com/UniXNU/UniXNU/87ed267981e768302a40eae2cdce466d82af3380/scripts/seed-data-grow.py -o scripts/seed-data-grow.py
+          out="$CM_BUILD_DIR/seed-output"
+          mkdir -p "$out"
+          sudo -n python3 scripts/make-macos-data-seed.py "$OS" "$out/data.dbr" --gib 192 --volume-uuid BB2462E2-040E-4F82-9C69-CACB7A872551
+          python3 -c 'import struct,sys; f=open(sys.argv[1],"rb"); h=f.read(32); assert h[:8]==b"DBRDISK1"; assert struct.unpack_from("<Q",h,16)[0]==192*1024**3; print("Verified DBRDISK1 logical capacity 192GiB")' "$out/data.dbr"
+          cd "$out"
+          shasum -a 256 data.dbr > data.dbr.sha256
+          shasum -a 256 -c data.dbr.sha256
+          ls -lh data.dbr data.dbr.sha256
+    artifacts:
+      - seed-output/data.dbr
+      - seed-output/data.dbr.sha256
